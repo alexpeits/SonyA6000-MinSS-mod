@@ -34,11 +34,11 @@ STATE_OFF = 0x4CAFE0
 ORIG_HUD_WORD = 0xFE14F079   # 79 f0 14 fe : bl  0x2ed714
 ORIG_DTOR_WORD = 0xED5EF620  # 20 f6 5e ed : blx 0x0e6d6c
 ORIG_GFE_WORD = 0x43F8E92D   # 2d e9 f8 43 : stmdb sp!, {r3-r9, lr}
-PAYLOAD_MAGIC = 0x4D535337   # "MSS7"
+PAYLOAD_MAGIC = 0x4D535338   # "MSS8"
 STYLE_GREEN = 0x0207A01F     # style_cmn.uxc entry 0x1f, #118800 (normal state)
 STYLE_YELLOW = 0x0207A003    # style_cmn.uxc entry 3, #DDDD00 (violation warning)
 STYLE_RED = 0x0207A004       # style_cmn.uxc entry 4, #DD0000 (edit mode)
-FONT_SIZE = 0x0207A018       # style_cmn.uxc entry 0x18, 22x16 font cell
+FONT_SIZE = 0x0207A01A       # style_cmn.uxc entry 0x1a, 24x18 font cell
 
 
 def fail(msg):
@@ -144,7 +144,7 @@ def verify_binary():
     magic_word = struct.unpack_from("<I", payload, 4)[0]
     if magic_word != PAYLOAD_MAGIC:
         fail(f"Bad payload magic at +4: 0x{magic_word:08x} != 0x{PAYLOAD_MAGIC:08x}")
-    print(f"  OK  Embedded blobs: 3x4B hooks, payload={pay_len}B ({1536 - pay_len}B free), magic='MSS7'")
+    print(f"  OK  Embedded blobs: 3x4B hooks, payload={pay_len}B ({1536 - pay_len}B free), magic='MSS8'")
     for name, style in [("green", STYLE_GREEN), ("yellow", STYLE_YELLOW), ("red", STYLE_RED)]:
         if struct.pack("<I", style) not in payload:
             fail(f"Payload is missing the {name} label style 0x{style:08x}")
@@ -169,9 +169,9 @@ def verify_binary():
     if struct.pack("<I", FONT_SIZE) not in payload:
         fail(f"Payload is missing the label font size 0x{FONT_SIZE:08x}")
     idx = uxc.find(struct.pack("<I", (FONT_SIZE & 0x00FFFFFF) | 0x26000000))
-    if idx == -1 or uxc[idx + 4 : idx + 8] != b"\x06\x00\x16\x10":
-        fail(f"style_cmn.uxc does not define font size 0x{FONT_SIZE:08x} as 22x16")
-    print("  OK  Font size 0x0207a018 is 22x16 in style_cmn.uxc")
+    if idx == -1 or uxc[idx + 4 : idx + 8] != b"\x06\x00\x18\x12":
+        fail(f"style_cmn.uxc does not define font size 0x{FONT_SIZE:08x} as 24x18")
+    print("  OK  Font size 0x0207a01a is 24x18 in style_cmn.uxc")
 
     print("\n=== [2] Verifying stock viewUnified2.so signatures (3 hook sites + cave) ===")
     v2 = bytearray(open(VIEW2_SO, "rb").read())

@@ -5,7 +5,7 @@
 #
 # Patches viewUnified2.so in PID's live RAM via Linux ptrace COW (zero NAND writes):
 #   - HUD label above the shutter speed showing the Min.SS value ("1/400", "FAST") in
-#     Sony's native 22x16 font (0x0207a018), whenever Min.SS is on in Still A + ISO AUTO.
+#     Sony's native 24x18 font (0x0207a01a), whenever Min.SS is on in Still A + ISO AUTO.
 #     Green normally, red while editing, yellow and blinking when the live shutter
 #     speed is slower than Min.SS (e.g. ISO AUTO capped at max ISO).
 #   - Long-press Right D-pad (ISO, >= 400ms): start or stop editing Min.SS
