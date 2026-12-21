@@ -63,11 +63,11 @@ You can get the file from the releases tab here on Github, from the `/patch` dir
 # Usage
 Feature only works in Aperture (`A`) mode and with `ISO AUTO` (with a manual range set, e.g. `100-6400`).
 - Turn Min.SS on and off from the app: **Apply Min.SS mod** turns it on, **Turn off Min.SS mod** restores stock behavior.
-- While it's on, `Min.SS <speed>` shows above the shutter speed on the HUD:
-    - white normally
+- While it's on, your Min.SS value (e.g. `1/400`, or a preset name such as `FAST`) shows in small text above the shutter speed on the HUD:
+    - green normally
     - red while you're setting it
     - yellow and blinking when the live shutter speed is slower than your target (e.g. ISO hit your max ISO limit)
-- Hold the **ISO** key (right D-pad) for `>= 0.4s` to start setting Min.SS. The label turns red, and the secondary dial/wheel now steps through focal-length-relative presets (`SLW-`, `SLOW`, `STD`, `FAST`, `FST+`) and fixed speeds (`30"` .. `1/4000`). Hold ISO again to finish. A short press still opens the normal ISO menu.
+- Hold the **ISO** key (right D-pad) for `>= 0.4s` to start setting Min.SS. The label turns red, and the secondary dial/wheel now steps through focal-length-relative presets (`SLW-`, `SLOW`, `STD`, `FAST`, `FST+`) and fixed speeds (`30"` .. `1/4000`). Hold ISO again to finish. A short press still opens the normal ISO menu. Turning the camera off and on also finishes setting it, so the camera always wakes up with the label green or yellow.
     - *The dial used is the one `MENU` > gear icon (tab 2) > page 6 > `Dial/Wheel Setup` assigns to shutter speed.*
     - *When you're not setting Min.SS, that dial keeps whatever the camera assigns to it, such as exposure compensation.*
 - Your Min.SS setting is saved automatically ~1 s after you stop changing it and restored across battery pulls when AutoStart is ON.
@@ -81,7 +81,8 @@ Nothing in the camera's read-only firmware partitions is ever modified or reflas
    - In Still `A` mode + `ISO AUTO`, it enforces either your chosen fixed shutter speed or focal-length-relative preset (`SLW-`..`FST+`, reading the lens's live 35mm-equivalent focal length). Unloading atomically restores the exact stock bytes.
 2. **Native HUD & controls (`gui_patch` — `ptrace` RAM injector):**
    - Attaches to Sony's live native UI process (`im.elf`), verifies stock `/usr/lib/viewUnified2.so` signatures, and writes a small Thumb-2 payload into an unused code cave in process memory (copy-on-write, zero disk writes).
-   - Hooks the shutter-speed widget to render the native `Min.SS <speed>` label (turning yellow and blinking if live shutter speed drops below the Min.SS target) (red while you're setting it) and hooks camera key/dial input for the `>= 0.4s` ISO long-press that starts and stops setting Min.SS and for the secondary dial/wheel while setting it, communicating with `iso_min_ss.ko` through `/sys/module/iso_min_ss/parameters/ui`.
+   - Hooks the shutter-speed widget to draw the Min.SS value in a native Sony label above it: green normally, red while you're setting it, yellow and blinking if the live shutter speed is slower than the target.
+   - Hooks camera key and dial input for the `>= 0.4s` ISO long-press that starts and stops setting Min.SS, and for the secondary dial/wheel while setting it. It talks to `iso_min_ss.ko` through `/sys/module/iso_min_ss/parameters/ui`.
 3. **Persistence & AutoStart (`A6000-MinSS.apk` — Android 2.3.7 companion app):**
    - Bundles the kernel module, GUI patcher, and shell scripts inside a standard PlayMemories Camera App and invokes them as native Linux `root` via Sony's `bootin.elf` UIPC interface (`libosal_uipc.so`).
    - Normal power switch OFF/ON uses Suspend-to-RAM, so the RAM patches stay loaded automatically. After a battery pull (hibernation/WBI resume) or cold boot, `BootReceiver` triggers on Sony's boot/package-sync broadcast to re-apply both RAM patches and restore your last saved Min.SS setting (with a 3-second boot-loop guard).

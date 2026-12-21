@@ -77,20 +77,20 @@ Cache maintenance inside `stop_machine()`: calls `cpu_cache.coherent_kern_range`
 
 ---
 
-## 3. GUI HUD & Native Controls (`src/gui/` → `patch/gui_patch`, v6 / `"MSS6"`)
+## 3. GUI HUD & Native Controls (`src/gui/` → `patch/gui_patch`, v7 / `"MSS7"`)
 
 ### 3.1 `viewUnified2.so` Memory Layout & Hooks
 
-* **Code cave:** `viewUnified2.so + 0x0043ba00..0x0043bfff` (`1536 B` max; `MSS6` uses `1296 B`, `240 B` free).
-  * Cave header (`+0x00`): `gui_mode` (`0=OFF, 1=AUTO, 2=FORCE white, 3=WARN yellow+blink`)
-  * Cave header (`+0x04`): `payload_magic` = `0x4d535336` (`"MSS6"`)
+* **Code cave:** `viewUnified2.so + 0x0043ba00..0x0043bfff` (`1536 B` max; `MSS7` uses `1324 B`, `212 B` free).
+  * Cave header (`+0x00`): `gui_mode` (`0=OFF, 1=AUTO, 2=FORCE green, 3=WARN yellow+blink`)
+  * Cave header (`+0x04`): `payload_magic` = `0x4d535337` (`"MSS7"`)
 * **RW scratch (`g_state`, 28 B):** `viewUnified2.so + 0x004cafe0..0x004caffb` (tail of anonymous `.bss` page ending at `0x4cb000`; `4 B` free):
   * `+0`: `saved_widget` (`ACT_IconShutterSpeed *`)
   * `+4`: `right_state` (`0=IDLE, 1=ARMED, 2=TOGGLED`)
   * `+8`: `down_sec`, `+12`: `down_nsec` (`CLOCK_MONOTONIC`)
   * `+16`: `child_label` (`GEN_Label *`)
-  * `+20`: `child_style` (`0=white, 1=yellow+blink, 2=red, 0xFF=hidden`)
-  * `+24`: `edit` (`1` while editing Min.SS after an ISO long-press; cleared whenever the label hides). `gui_patch` zeroes all 7 words on install and unload.
+  * `+20`: `child_style` (`0=green, 1=yellow+blink, 2=red, 0xFF=hidden`)
+  * `+24`: `edit` (`0` when not editing; otherwise `sleep_offset()` taken at the ISO long-press that started editing, i.e. `CLOCK_BOOTTIME - CLOCK_MONOTONIC` in seconds plus 1, or `1` if the clocks can't be read). Cleared whenever the label hides, and by `edit_active()` when the offset has grown by 2 s or more, which means the camera went through suspend-to-RAM (power switch off and on). `gui_patch` zeroes all 7 words on install and unload, which covers battery pulls. **Suspend detection is not yet live-verified:** it assumes the camera's suspend adds the sleep time to `CLOCK_BOOTTIME`.
 * **Three atomic 4-byte hooks (linked via `src/gui/view2_link.S` + `src/gui/view2_hook.ld`):**
   1. **`0x273ae8` (`ACT_IconShutterSpeed::update`):** replaces `bl PAS_LabelFixedFont::setVariantInfo` (`0x2ed714`) with `bl hook_shutter_label`. Preserved regs at call site: `r5 = ACT_IconShutterSpeed *this`, `r8 = live_num`, `sl = live_den`.
   2. **`0x2c62ac` (`~ACT_IconShutterSpeed`):** replaces `blx AppWidgetBase::deleteOwnListEv@plt` (`0x0e6d6c`) with `bl hook_shutter_dtor` (stops blink, calls `~GEN_Label`, frees `child_label`, clears `saved_widget`).
@@ -126,14 +126,14 @@ Every one of these caused invisible text or crashes until verified in stock `vie
 4. **Call `GEN_Label::onDrawNotice` (`vtable[+0x84]`)** immediately after `setTextDirect` so dynamically allocated labels execute `TextSprite::drawText` + `freezeDrawText`.
 5. **Exact Sony native `GEN_Label` configuration (`sizeof(GEN_Label) = 0x360` = 864 B; sizes decoded from `style_cmn.uxc`):**
    * Font: `0x02066005` (`FONT_UNIVERS`)
-   * Size: `0x0207a00e` (`28×21 px` with `0x0200` black HUD outline — one step larger than `0x0207a01a` `24×18 px`)
+   * Size: `0x0207a018` (`22×16 px`, the smallest native size, with `0x0200` black HUD outline). Other native sizes: `0x0207a01a` `24×18`, `0x0207a00e` `28×21` (used before v7).
    * Direction: `0x02066029` (LTR), HAlign: `0x02066025` (Left), VAlign: `1` (Center)
-   * Style White: `0x0207a000` (`#DDDDDD` + black outline)
+   * Style normal: green `0x0207a01f` (`#118800` + black outline). White `0x0207a000` (`#DDDDDD`) was used before v7. No `.uxc` file in the firmware defines a blue text style, and `GEN_Label` has no colour setter besides `setFontStyle(id)`.
    * Style Yellow: `0x0207a003` (`#DDDD00` + black outline) + `startBlink(625)` ms
    * `lineGap = 36`, `autoLine = 0`, `lineBreakType = 0`, `truncation = 0`, `scroll = 0`, size `260.0f × 36.0f`.
 6. **Blink and colour changes (verified in `libObj.so` `GEN_Label::startBlink` `0x11ac7c` / `stopBlink` `0x11a4c4` / `WidgetSystem::addTimer` `0x5b2698`):**
    * `startBlink(625)` records `start_ms = now`, schedules ticks at `+625 ms, +1250 ms, ...`, and immediately sets `alpha = 0` (`(0 / 625) & 1 == 0`) via `vtable[+0x44]`.
-   * Colour is reapplied only when `child_style` changes. Every change calls `stopBlink()` first. Yellow then calls `setFontStyle(yellow)` → `startBlink(625)` → `lbl->vtable[+0x44](lbl, 255)` so the warning appears at once instead of starting invisible. White and red are steady.
+   * Colour is reapplied only when `child_style` changes. Every change calls `stopBlink()` first. Yellow then calls `setFontStyle(yellow)` → `startBlink(625)` → `lbl->vtable[+0x44](lbl, 255)` so the warning appears at once instead of starting invisible. Green and red are steady.
    * **Red `0x0207a004`** is `style_cmn.uxc` entry 4 (`#DD0000` + black outline, same record layout as white entry 0 and yellow entry 3). Stock `ACT_AutoFramePerformed` passes it to `GEN_Label::setFontStyle` through a `PAS_LabelCustom` wrapper (`0x26fa28` → `0x31b57e`). In the `.uxc` file the record ID carries a `0x26` type byte (`0x2607a004`).
 7. **Warn comparison:** `live_num * min_den > live_den * min_num` (all 4 guarded non-zero; max product 128,000, zero 32-bit overflow risk).
 8. **ARM32 PLT veneers in `view2_link.S`:** Many PLT stubs in `viewUnified2.so` have 4-byte Thumb-to-ARM veneers immediately preceding the ARM32 PLT entry; every symbol in `src/gui/view2_link.S` points to the verified ARM32 PLT address so `arm-linux-gnu-ld` emits `blx` properly.

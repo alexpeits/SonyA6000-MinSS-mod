@@ -19,7 +19,7 @@
  *   - 100% RAM-only via Linux ptrace COW on PID's private VMA; zero NAND writes.
  *   - Verifies exact A6000 v3.21 stock signatures at ALL 3 hook sites, code cave,
  *     and .bss scratch before writing a single byte.
- *   - Uses version fingerprint word at OFF_CAVE+4 ("MSS6") so mismatched versions
+ *   - Uses version fingerprint word at OFF_CAVE+4 ("MSS7") so mismatched versions
  *     are detected cleanly rather than silently skipped.
  *   - Always preserves non-SIGSTOP signals on PTRACE_DETACH and guarantees
  *     detach on every exit path.
@@ -63,7 +63,7 @@
  *   [sp+4]  = word @ OFF_HOOK_DTOR
  *   [sp+8]  = word @ OFF_HOOK_GFE
  *   [sp+12] = word @ OFF_CAVE + 0  (gui_mode when installed)
- *   [sp+16] = word @ OFF_CAVE + 4  (payload_magic "MSS6" when installed)
+ *   [sp+16] = word @ OFF_CAVE + 4  (payload_magic "MSS7" when installed)
  *   [sp+20] = word @ OFF_STATE + 0 (confirms .bss tail page mapped)
  */
     .equ PS_HUD,            0
@@ -675,7 +675,7 @@ classify_state:
     bne     .L_cs_mismatch
     ldr     r5, =payload_bin
     ldr     r1, [r4, #PS_CAVE1]
-    ldr     r2, [r5, #4]            /* payload_magic ("MSS6") */
+    ldr     r2, [r5, #4]            /* payload_magic ("MSS7") */
     cmp     r1, r2
     bne     .L_cs_mismatch
     mov     r0, #1
@@ -906,15 +906,15 @@ exit_now:
     .align 2
 msg_usage:      .asciz "Usage: gui_patch <verify|status|install|set|unload> <pid> <base_hex> [mode:0|1|2|3]\n"
 msg_ver_stock:  .asciz "OK: exact stock A6000 v3.21 viewUnified2.so verified (not installed)\n"
-msg_ver_inst:   .asciz "OK: gui_min_ss v6 (HUD + ISO long-press edit mode) INSTALLED, mode="
+msg_ver_inst:   .asciz "OK: gui_min_ss v7 (HUD + ISO long-press edit mode) INSTALLED, mode="
 msg_mismatch:   .asciz "FAIL: viewUnified2.so signature mismatch (wrong firmware, base, or old hook still loaded?)\n"
 msg_st_stock:   .asciz "STATE=STOCK\n"
 msg_st_inst:    .asciz "STATE=INSTALLED MODE="
 msg_st_mismatch:.asciz "STATE=MISMATCH\n"
-msg_inst_ok:    .asciz "OK: gui_min_ss v6 HUD + ISO long-press edit mode installed\n"
-msg_inst_upd:   .asciz "OK: gui_min_ss v6 already installed; mode updated\n"
+msg_inst_ok:    .asciz "OK: gui_min_ss v7 HUD + ISO long-press edit mode installed\n"
+msg_inst_upd:   .asciz "OK: gui_min_ss v7 already installed; mode updated\n"
 msg_set_ok:     .asciz "OK: gui_min_ss mode updated\n"
-msg_not_inst:   .asciz "FAIL: gui_min_ss v6 is not installed yet\n"
+msg_not_inst:   .asciz "FAIL: gui_min_ss v7 is not installed yet\n"
 msg_unl_ok:     .asciz "OK: restored exact stock v3.21 viewUnified2.so bytes\n"
 msg_unl_already:.asciz "OK: already stock (not installed)\n"
 msg_err_attach: .asciz "ERROR: ptrace ATTACH failed (need root / valid PID?)\n"
