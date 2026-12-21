@@ -77,20 +77,20 @@ Cache maintenance inside `stop_machine()`: calls `cpu_cache.coherent_kern_range`
 
 ---
 
-## 3. GUI HUD & Native Controls (`src/gui/` → `patch/gui_patch`, v8 / `"MSS8"`)
+## 3. GUI HUD & Native Controls (`src/gui/` → `patch/gui_patch`, v9 / `"MSS9"`)
 
 ### 3.1 `viewUnified2.so` Memory Layout & Hooks
 
-* **Code cave:** `viewUnified2.so + 0x0043ba00..0x0043bfff` (`1536 B` max; `MSS8` uses `1324 B`, `212 B` free).
+* **Code cave:** `viewUnified2.so + 0x0043ba00..0x0043bfff` (`1536 B` max; `MSS9` uses `1432 B`, `104 B` free).
   * Cave header (`+0x00`): `gui_mode` (`0=OFF, 1=AUTO, 2=FORCE green, 3=WARN yellow+blink`)
-  * Cave header (`+0x04`): `payload_magic` = `0x4d535338` (`"MSS8"`)
+  * Cave header (`+0x04`): `payload_magic` = `0x4d535339` (`"MSS9"`)
 * **RW scratch (`g_state`, 28 B):** `viewUnified2.so + 0x004cafe0..0x004caffb` (tail of anonymous `.bss` page ending at `0x4cb000`; `4 B` free):
   * `+0`: `saved_widget` (`ACT_IconShutterSpeed *`)
   * `+4`: `right_state` (`0=IDLE, 1=ARMED, 2=TOGGLED`)
-  * `+8`: `down_sec`, `+12`: `down_nsec` (`CLOCK_MONOTONIC`)
+  * `+8`: `down_sec`, `+12`: `down_nsec` (`CLOCK_MONOTONIC` of the last Right D-pad `DOWN`, long-press toggle or edit-mode wheel step; used both for the 400 ms long-press and the edit timeout)
   * `+16`: `child_label` (`GEN_Label *`)
   * `+20`: `child_style` (`0=green, 1=yellow+blink, 2=red, 0xFF=hidden`)
-  * `+24`: `edit` (`1` while editing Min.SS after an ISO long-press; cleared whenever the label hides). `gui_patch` zeroes all 7 words on install and unload, which covers battery pulls. The flag survives a power switch off/on (suspend-to-RAM). v7 tried to clear it by watching `CLOCK_BOOTTIME` run ahead of `CLOCK_MONOTONIC`; on hardware the camera still woke up in edit mode, so v8 removed it.
+  * `+24`: `edit` (`1` while editing Min.SS after an ISO long-press). `edit_active()` clears it once `EDIT_TIMEOUT_S` (5 s) have passed since `down_sec`/`down_nsec`. It runs on every label repaint and every ISO or wheel event; there is no timer, so in a static scene the label can stay red past the timeout until the next repaint, though the wheel already belongs to the camera again. Also cleared whenever the label hides. `gui_patch` zeroes all 7 words on install and unload, which covers battery pulls. v7 tried to clear the flag on power switch off/on by watching `CLOCK_BOOTTIME` run ahead of `CLOCK_MONOTONIC`; on hardware the camera still woke up in edit mode, so v8 removed it.
 * **Three atomic 4-byte hooks (linked via `src/gui/view2_link.S` + `src/gui/view2_hook.ld`):**
   1. **`0x273ae8` (`ACT_IconShutterSpeed::update`):** replaces `bl PAS_LabelFixedFont::setVariantInfo` (`0x2ed714`) with `bl hook_shutter_label`. Preserved regs at call site: `r5 = ACT_IconShutterSpeed *this`, `r8 = live_num`, `sl = live_den`.
   2. **`0x2c62ac` (`~ACT_IconShutterSpeed`):** replaces `blx AppWidgetBase::deleteOwnListEv@plt` (`0x0e6d6c`) with `bl hook_shutter_dtor` (stops blink, calls `~GEN_Label`, frees `child_label`, clears `saved_widget`).

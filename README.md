@@ -67,7 +67,7 @@ Feature only works in Aperture (`A`) mode and with `ISO AUTO` (with a manual ran
     - green normally
     - red while you're setting it
     - yellow and blinking when the live shutter speed is slower than your target (e.g. ISO hit your max ISO limit)
-- Hold the **ISO** key (right D-pad) for `>= 0.4s` to start setting Min.SS. The label turns red, and the secondary dial/wheel now steps through focal-length-relative presets (`SLW-`, `SLOW`, `STD`, `FAST`, `FST+`) and fixed speeds (`30"` .. `1/4000`). Hold ISO again to finish. A short press still opens the normal ISO menu.
+- Hold the **ISO** key (right D-pad) for `>= 0.4s` to start setting Min.SS. The label turns red, and the secondary dial/wheel now steps through focal-length-relative presets (`SLW-`, `SLOW`, `STD`, `FAST`, `FST+`) and fixed speeds (`30"` .. `1/4000`). Hold ISO again to finish, or just leave it: setting mode ends on its own 5 seconds after you enter it or last turn the wheel. A short press still opens the normal ISO menu.
     - *The dial used is the one `MENU` > gear icon (tab 2) > page 6 > `Dial/Wheel Setup` assigns to shutter speed.*
     - *When you're not setting Min.SS, that dial keeps whatever the camera assigns to it, such as exposure compensation.*
 - Your Min.SS setting is saved automatically ~1 s after you stop changing it and restored across battery pulls when AutoStart is ON.

@@ -32,13 +32,17 @@
  *              Setup", BackupID 0x0107076b) steps Min.SS faster or slower.
  *              Outside edit mode the dial passes through to the camera, so a
  *              user-assigned function such as exposure compensation keeps working.
- *        Edit mode is cleared whenever the label is hidden (Min.SS off, or the
- *        camera leaves Still A + ISO AUTO). A battery pull clears it too,
- *        because gui_patch zeroes g_state on install.
+ *        Edit mode ends 5 s after the last ISO long-press or wheel step
+ *        (CLOCK_MONOTONIC). The check runs whenever the label repaints or
+ *        an ISO or wheel event arrives, so in a completely static scene the
+ *        label can stay red until the next repaint, but the wheel already
+ *        belongs to the camera again. Edit mode is also cleared whenever the
+ *        label is hidden (Min.SS off, or the camera leaves Still A + ISO AUTO)
+ *        and after a battery pull, because gui_patch zeroes g_state on install.
  *
  * Runtime control words in cave header:
  *   +0x00 : gui_mode      (0=OFF, 1=AUTO, 2=FORCE green preview, 3=WARN yellow+blink preview)
- *   +0x04 : payload_magic (0x4d535338 = "MSS8")
+ *   +0x04 : payload_magic (0x4d535339 = "MSS9")
  */
 
     .syntax unified
@@ -59,11 +63,12 @@
 /* ===== g_state Layout (28 bytes at viewUnified2.so base + 0x004cafe0) ===== */
     .equ ST_SAVED_WIDGET,   0           /* ACT_IconShutterSpeed *this (or 0) */
     .equ ST_RIGHT_STATE,    4           /* 0=IDLE, 1=ARMED, 2=TOGGLED */
-    .equ ST_DOWN_SEC,       8           /* CLOCK_MONOTONIC tv_sec at Right DOWN */
-    .equ ST_DOWN_NSEC,      12          /* CLOCK_MONOTONIC tv_nsec at Right DOWN */
+    .equ ST_DOWN_SEC,       8           /* CLOCK_MONOTONIC tv_sec of Right DOWN or last edit activity */
+    .equ ST_DOWN_NSEC,      12          /* CLOCK_MONOTONIC tv_nsec of the same */
     .equ ST_CHILD_LABEL,    16          /* GEN_Label *child (or 0) */
     .equ ST_CHILD_STYLE,    20          /* 0=green, 1=yellow+blink, 2=red, 0xFF=hidden */
     .equ ST_EDIT,           24          /* 1=editing Min.SS (long-press ISO), dial steps Min.SS */
+    .equ EDIT_TIMEOUT_S,    5           /* leave edit mode after 5 s without ISO or wheel activity */
 
 /* ===== Sony A6000 v3.21 Constants ===== */
     .equ GEN_LABEL_SIZE,    0x360       /* verified sizeof(GEN_Label) = 864 bytes */
@@ -86,7 +91,7 @@ gui_mode:
     .word   1                           /* 0=OFF, 1=AUTO, 2=FORCE, 3=WARN */
     .global payload_magic
 payload_magic:
-    .word   0x4d535338                  /* "MSS8" version fingerprint */
+    .word   0x4d535339                  /* "MSS9" version fingerprint */
 
 
 /* =========================================================================
@@ -194,7 +199,8 @@ hook_shutter_label:
 
 .L_hsl_auto_ready:
     /* Edit mode takes priority over the warning: steady red while editing */
-    ldr     r0, [r4, #ST_EDIT]
+    mov     r0, r4
+    bl      edit_active
     cbz     r0, 1f
     movs    r7, #2
 1:
@@ -612,10 +618,15 @@ hook_get_func_event:
     str     r2, [r5, #ST_RIGHT_STATE]
 
 .L_right_do_toggle:
-    /* Enter or leave edit mode, then repaint so the label turns red or back */
-    ldr     r0, [r5, #ST_EDIT]
+    /* Enter or leave edit mode, then repaint so the label turns red or back.
+     * edit_active() first drops a timed-out edit mode, so a long-press after
+     * the timeout enters edit mode instead of leaving it. */
+    mov     r0, r5
+    bl      edit_active
     eor     r0, r0, #1
     str     r0, [r5, #ST_EDIT]
+    mov     r0, r5
+    bl      stamp_activity
     mov     r0, r5
     bl      refresh_hud
     b       .L_gfe_swallow
@@ -629,7 +640,8 @@ hook_get_func_event:
     mov     r5, r0
 
     /* Outside edit mode the dial belongs to the camera (e.g. exposure compensation) */
-    ldr     r0, [r5, #ST_EDIT]
+    mov     r0, r5
+    bl      edit_active
     cmp     r0, #0
     beq     .L_gfe_fallthrough
 
@@ -671,6 +683,8 @@ hook_get_func_event:
     moveq   r0, #'+'
     movne   r0, #'-'
     bl      write_ui_cmd
+    mov     r0, r5
+    bl      stamp_activity              /* each step restarts the edit timeout */
     mov     r0, r5
     bl      refresh_hud
 
@@ -801,6 +815,60 @@ write_ui_cmd:
     svc     #0
 
 .L_wuc_done:
+    add     sp, sp, #8
+    pop     {r4, r5, r7, pc}
+
+
+/* stamp_activity(r0 = &g_state): record now (CLOCK_MONOTONIC) as the last
+ * edit-mode activity, in the same slot the long-press timer uses. */
+    .thumb_func
+stamp_activity:
+    push    {r4, r5, r7, lr}            /* 16 bytes: 8-byte aligned */
+    sub     sp, sp, #8                  /* struct timespec */
+    mov     r4, r0
+    movs    r0, #CLOCK_MONOTONIC
+    mov     r1, sp
+    movw    r7, #SYS_clock_gettime
+    svc     #0
+    ldr     r0, [sp, #0]
+    ldr     r1, [sp, #4]
+    str     r0, [r4, #ST_DOWN_SEC]
+    str     r1, [r4, #ST_DOWN_NSEC]
+    add     sp, sp, #8
+    pop     {r4, r5, r7, pc}
+
+
+/* edit_active(r0 = &g_state) -> r0 = 1 if editing, else 0.
+ * Leaves edit mode once EDIT_TIMEOUT_S have passed since the last ISO or
+ * wheel activity. If the clock can't be read, edit mode is kept. */
+    .thumb_func
+edit_active:
+    push    {r4, r5, r7, lr}            /* 16 bytes: 8-byte aligned */
+    sub     sp, sp, #8                  /* struct timespec */
+    mov     r4, r0
+    ldr     r0, [r4, #ST_EDIT]
+    cbz     r0, .L_ea_ret               /* not editing: return 0 */
+    movs    r0, #CLOCK_MONOTONIC
+    mov     r1, sp
+    movw    r7, #SYS_clock_gettime
+    svc     #0
+    cbnz    r0, .L_ea_yes
+    ldr     r0, [sp, #0]                /* now.sec */
+    ldr     r1, [sp, #4]                /* now.nsec */
+    ldr     r2, [r4, #ST_DOWN_SEC]
+    ldr     r3, [r4, #ST_DOWN_NSEC]
+    subs    r0, r0, r2                  /* whole seconds elapsed, */
+    cmp     r1, r3
+    it      lt
+    sublt   r0, r0, #1                  /* borrowing when nsec went backwards */
+    cmp     r0, #EDIT_TIMEOUT_S
+    blt     .L_ea_yes
+    movs    r0, #0
+    str     r0, [r4, #ST_EDIT]          /* timed out */
+    b       .L_ea_ret
+.L_ea_yes:
+    movs    r0, #1
+.L_ea_ret:
     add     sp, sp, #8
     pop     {r4, r5, r7, pc}
 
