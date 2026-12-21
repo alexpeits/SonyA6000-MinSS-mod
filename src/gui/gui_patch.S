@@ -3,7 +3,7 @@
  * Sony ILCE-6000 (A6000) v3.21 /usr/lib/viewUnified2.so (100% RAM-only).
  *
  * Patches 3 4-byte aligned hook sites + unused R E cave (0x43ba00..0x43bfff)
- * and uses 16 bytes of .bss page-tail scratch (0x4cafe0..0x4cafef):
+ * and uses 28 bytes of .bss page-tail scratch (0x4cafe0..0x4caffb):
  *   1. 0x273ae8 : ACT_IconShutterSpeed::update    (HUD live label)
  *   2. 0x2c62ac : ~ACT_IconShutterSpeed           (widget lifecycle safety)
  *   3. 0x182400 : getFuncEvent                    (Long-press ISO + 2nd dial Min.SS)
@@ -19,7 +19,7 @@
  *   - 100% RAM-only via Linux ptrace COW on PID's private VMA; zero NAND writes.
  *   - Verifies exact A6000 v3.21 stock signatures at ALL 3 hook sites, code cave,
  *     and .bss scratch before writing a single byte.
- *   - Uses version fingerprint word at OFF_CAVE+4 ("MSS2") so mismatched versions
+ *   - Uses version fingerprint word at OFF_CAVE+4 ("MSS6") so mismatched versions
  *     are detected cleanly rather than silently skipped.
  *   - Always preserves non-SIGSTOP signals on PTRACE_DETACH and guarantees
  *     detach on every exit path.
@@ -52,7 +52,7 @@
     .equ OFF_HOOK_DTOR,     0x002c62ac      /* ~ACT_IconShutterSpeed blx deleteOwnListEv */
     .equ OFF_HOOK_GFE,      0x00182400      /* getFuncEvent entry push {r3-r9, lr} */
     .equ OFF_CAVE,          0x0043ba00      /* Unused R E cave past .ARM.exidx (0x43b964) */
-    .equ OFF_STATE,         0x004cafe0      /* 24-byte .bss tail scratch (0x4cafe0..0x4caff7) */
+    .equ OFF_STATE,         0x004cafe0      /* 28-byte .bss tail scratch (0x4cafe0..0x4caffb) */
 
     .equ ORIG_HUD_WORD,     0xfe14f079      /* 79 f0 14 fe : bl 0x2ed714 */
     .equ ORIG_DTOR_WORD,    0xed5ef620      /* 20 f6 5e ed : blx 0x0e6d6c */
@@ -63,7 +63,7 @@
  *   [sp+4]  = word @ OFF_HOOK_DTOR
  *   [sp+8]  = word @ OFF_HOOK_GFE
  *   [sp+12] = word @ OFF_CAVE + 0  (gui_mode when installed)
- *   [sp+16] = word @ OFF_CAVE + 4  (payload_magic "MSS2" when installed)
+ *   [sp+16] = word @ OFF_CAVE + 4  (payload_magic "MSS6" when installed)
  *   [sp+20] = word @ OFF_STATE + 0 (confirms .bss tail page mapped)
  */
     .equ PS_HUD,            0
@@ -274,7 +274,7 @@ cmd_install:
     cmp     r0, #0
     bne     .L_det_mismatch
 
-    /* 1. Zero 16-byte g_state at base + OFF_STATE */
+    /* 1. Zero 28-byte g_state at base + OFF_STATE */
     bl      zero_g_state
     cmp     r0, #0
     bne     .L_det_err_poke
@@ -675,7 +675,7 @@ classify_state:
     bne     .L_cs_mismatch
     ldr     r5, =payload_bin
     ldr     r1, [r4, #PS_CAVE1]
-    ldr     r2, [r5, #4]            /* payload_magic ("MSS2") */
+    ldr     r2, [r5, #4]            /* payload_magic ("MSS6") */
     cmp     r1, r2
     bne     .L_cs_mismatch
     mov     r0, #1
@@ -691,7 +691,7 @@ zero_g_state:
     push    {r4, r5, lr}
     ldr     r4, =OFF_STATE
     add     r4, r8, r4
-    mov     r5, #6                  /* 6 words = 24 bytes (0x4cafe0..0x4caff7) */
+    mov     r5, #7                  /* 7 words = 28 bytes (0x4cafe0..0x4caffb) */
 .L_zgs_loop:
     mov     r0, r6
     mov     r1, r4
@@ -906,15 +906,15 @@ exit_now:
     .align 2
 msg_usage:      .asciz "Usage: gui_patch <verify|status|install|set|unload> <pid> <base_hex> [mode:0|1|2|3]\n"
 msg_ver_stock:  .asciz "OK: exact stock A6000 v3.21 viewUnified2.so verified (not installed)\n"
-msg_ver_inst:   .asciz "OK: gui_min_ss v5 (18px HUD + Yellow Blink + Dial/ISO) INSTALLED, mode="
+msg_ver_inst:   .asciz "OK: gui_min_ss v6 (HUD + ISO long-press edit mode) INSTALLED, mode="
 msg_mismatch:   .asciz "FAIL: viewUnified2.so signature mismatch (wrong firmware, base, or old hook still loaded?)\n"
 msg_st_stock:   .asciz "STATE=STOCK\n"
 msg_st_inst:    .asciz "STATE=INSTALLED MODE="
 msg_st_mismatch:.asciz "STATE=MISMATCH\n"
-msg_inst_ok:    .asciz "OK: gui_min_ss v5 HUD + Yellow Blink + Dial/ISO controls installed\n"
-msg_inst_upd:   .asciz "OK: gui_min_ss v5 already installed; mode updated\n"
+msg_inst_ok:    .asciz "OK: gui_min_ss v6 HUD + ISO long-press edit mode installed\n"
+msg_inst_upd:   .asciz "OK: gui_min_ss v6 already installed; mode updated\n"
 msg_set_ok:     .asciz "OK: gui_min_ss mode updated\n"
-msg_not_inst:   .asciz "FAIL: gui_min_ss v5 is not installed yet\n"
+msg_not_inst:   .asciz "FAIL: gui_min_ss v6 is not installed yet\n"
 msg_unl_ok:     .asciz "OK: restored exact stock v3.21 viewUnified2.so bytes\n"
 msg_unl_already:.asciz "OK: already stock (not installed)\n"
 msg_err_attach: .asciz "ERROR: ptrace ATTACH failed (need root / valid PID?)\n"

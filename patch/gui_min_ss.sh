@@ -4,13 +4,15 @@
 # Sony ILCE-6000 (A6000) Official Firmware v3.21
 #
 # Patches viewUnified2.so in PID's live RAM via Linux ptrace COW (zero NAND writes):
-#   - Smaller dedicated HUD label above shutter speed ("Min.SS 1/400", "Min.SS FAST")
-#     using Sony native 28x21 font (0x0207a00e); turns Yellow + Blinks when live
-#     shutter speed drops slower than Min.SS (e.g. ISO AUTO capped at max ISO).
-#   - Long-press Right D-pad (ISO, >= 400ms) in Still A + ISO AUTO: toggle Min.SS ON/OFF
-#     (short tap stays 100% stock ISO menu)
-#   - Second Dial/Wheel in Still A + ISO AUTO (when Min.SS is ON):
-#     follows Sony "Dial/Wheel Setup" (S/S dial adjusts Min.SS; F/No. dial stays Aperture)
+#   - HUD label above the shutter speed ("Min.SS 1/400", "Min.SS FAST") in Sony's
+#     native 28x21 font (0x0207a00e), shown whenever Min.SS is on in Still A + ISO AUTO.
+#     White normally, red while editing, yellow and blinking when the live shutter
+#     speed is slower than Min.SS (e.g. ISO AUTO capped at max ISO).
+#   - Long-press Right D-pad (ISO, >= 400ms): start or stop editing Min.SS
+#     (a short tap still opens the stock ISO menu)
+#   - While editing, the S/S dial/wheel per Sony "Dial/Wheel Setup" steps Min.SS.
+#     Otherwise the dial keeps its camera function (e.g. exposure compensation).
+#   - Min.SS itself is turned on and off by loading and unloading from the app.
 #
 # Uses ONLY BusyBox applets verified on A6000 v3.21: sh, echo, cat, grep, uname
 # =============================================================================
@@ -74,10 +76,10 @@ cmd_load() {
     check_env || return 1
     echo "Installing RAM-only HUD + Dial/ISO hook into PID $VIEW_PID (viewUnified2.so @ 0x$VIEW_BASE)..."
     "$PATCH_BIN" install "$VIEW_PID" "$VIEW_BASE" 1 || return 1
-    echo "Active in Still A mode + ISO AUTO:"
-    echo "  - Long-press ISO (Right D-pad): toggle Min.SS ON/OFF (short tap = normal ISO menu)"
-    echo "  - Turn S/S dial/wheel (per Dial/Wheel Setup): adjust Min.SS live (SLW-..FST+, 30\"..1/4000)"
-    echo "  - Smaller 'Min.SS <ss>' HUD floats above shutter speed; turns Yellow + Blinks if SS < Min.SS."
+    echo "Active in Still A mode + ISO AUTO while Min.SS is on:"
+    echo "  - Long-press ISO (Right D-pad): start/stop editing Min.SS (short tap = normal ISO menu)"
+    echo "  - While editing (red label), the S/S dial/wheel steps Min.SS (SLW-..FST+, 30\"..1/4000)"
+    echo "  - 'Min.SS <ss>' shows above the shutter speed; yellow + blinking if SS is slower than Min.SS."
 }
 
 cmd_set_mode() {
@@ -103,16 +105,16 @@ cmd_status() {
             echo "GUI Hook        : NOT LOADED (100% stock viewUnified2.so)"
             ;;
         "STATE=INSTALLED MODE=0")
-            echo "GUI Hook        : LOADED — OFF (stock HUD & stock dials/ISO)"
+            echo "GUI Hook        : LOADED, OFF (stock HUD, dials and ISO key)"
             ;;
         "STATE=INSTALLED MODE=1")
-            echo "GUI Hook        : LOADED — AUTO (21px 'Min.SS <ss>' + Yellow Blink + Long-Press ISO + Dial/Wheel)"
+            echo "GUI Hook        : LOADED, AUTO ('Min.SS <ss>' label + long-press ISO edit mode)"
             ;;
         "STATE=INSTALLED MODE=2")
-            echo "GUI Hook        : LOADED — FORCE (White 'Min.SS 1/400' preview + Controls)"
+            echo "GUI Hook        : LOADED, FORCE (white 'Min.SS 1/400' preview + controls)"
             ;;
         "STATE=INSTALLED MODE=3")
-            echo "GUI Hook        : LOADED — WARN (Yellow + Blink 'Min.SS 1/400' preview + Controls)"
+            echo "GUI Hook        : LOADED, WARN (yellow blinking 'Min.SS 1/400' preview + controls)"
             ;;
         *)
             echo "GUI Hook        : $_st"
@@ -124,7 +126,7 @@ cmd_status() {
         _el="$(cat "${ISO_PARAM_DIR}/eligible" 2>/dev/null)"
         case "$_ui" in
             M*) echo "iso_min_ss.ko   : ACTIVE (mode=$_m, eligible=$_el, HUD='$_ui')" ;;
-            -)  echo "iso_min_ss.ko   : READY in A+ISO AUTO (mode=0 OFF; long-press ISO to enable)" ;;
+            -)  echo "iso_min_ss.ko   : READY in A+ISO AUTO (mode=0 OFF; reload from the app to turn on)" ;;
             *)  echo "iso_min_ss.ko   : INACTIVE (not Still A + ISO AUTO: mode=$_m, eligible=$_el)" ;;
         esac
     else
@@ -143,7 +145,7 @@ Usage: $0 <command>
 
 RAM-only Sony A6000 v3.21 Min.SS HUD + Native Controls (zero NAND writes):
   verify    Read-only ptrace check of PID and stock v3.21 viewUnified2.so bytes
-  load      Install RAM hooks in AUTO mode (21px HUD + Yellow Blink + ISO/Dial)
+  load      Install RAM hooks in AUTO mode (HUD label + long-press ISO edit mode)
   auto      Mode 1: Live 'Min.SS <ss>' above shutter speed (Yellow+Blink if SS < Min.SS)
   force     Mode 2: Always show steady White 'Min.SS 1/400' (visual layout preview)
   warn      Mode 3: Always show Yellow + Blinking 'Min.SS 1/400' (warning preview)
@@ -157,7 +159,7 @@ EOF
 case "$1" in
     verify) cmd_verify ;;
     load)   cmd_load ;;
-    auto)   cmd_set_mode 1 "AUTO (21px 'Min.SS <ss>' + Yellow Blink when SS < Min.SS + Controls)" ;;
+    auto)   cmd_set_mode 1 "AUTO ('Min.SS <ss>' label + long-press ISO edit mode)" ;;
     force)  cmd_set_mode 2 "FORCE (steady White 'Min.SS 1/400' preview)" ;;
     warn)   cmd_set_mode 3 "WARN (Yellow + Blinking 'Min.SS 1/400' preview)" ;;
     off)    cmd_set_mode 0 "OFF (100% stock HUD & controls; half-press to free child label)" ;;

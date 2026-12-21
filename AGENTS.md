@@ -81,9 +81,10 @@ The A6000 runs **three** cooperating environments. **Neither mod patches Android
    * Active **only** in **Still Aperture Priority (`A`) + ISO AUTO**. Supports 5 focal-length-relative presets (`SLW-`..`FST+` = `-2..+2` EV around Sony's 27-entry 35mm-eq FL→Tv table) plus 52 fixed speeds (`30"`..`1/4000s`).
    * Exposes 10 sysfs parameters under `/sys/module/iso_min_ss/parameters/*` (notably `ui` and `saved_mode`, mode `0666`).
 2. **Native Linux camera userspace (`im.elf`, typically PID `148`, loading `/usr/lib/viewUnified2.so`):**
-   * `patch/gui_patch` injects a position-independent Thumb-2 payload (`MSS5`, `1284B / 1536B` cave, `252B` free) into `im.elf`'s `viewUnified2.so` memory via `ptrace` COW.
-   * Adds native controls in Still `A` + ISO AUTO: **long-press Right D-pad (`ISO`, ≥ 400 ms)** toggles Min.SS ON/OFF (short tap remains stock ISO menu); the secondary dial/wheel (per Sony's **Dial/Wheel Setup**) steps Min.SS live.
-   * Renders a `"Min.SS <ss>"` `GEN_Label` (`28×21` font `0x0207a00e`, offset `-28.0f`) above the shutter speed; switches to Sony Yellow (`0x0207a003`) + `625 ms` blink whenever live shutter speed drops slower than the active Min.SS target (staying steady visible yellow while actively scrolling the dial, resuming blink ~1.25 s after stopping).
+   * `patch/gui_patch` injects a position-independent Thumb-2 payload (`MSS6`, `1296B / 1536B` cave, `240B` free) into `im.elf`'s `viewUnified2.so` memory via `ptrace` COW.
+   * Min.SS is switched on and off only from the app: **Apply** loads both mods and `autorun.sh` sets `mode` to `saved_mode`; **Turn off** unloads them. The payload never writes `"T"`.
+   * Adds native controls in Still `A` + ISO AUTO while Min.SS is on: **long-press Right D-pad (`ISO`, ≥ 400 ms)** enters or leaves edit mode (`g_state + 24`; short tap remains stock ISO menu). Only in edit mode does the S/S dial/wheel (per Sony's **Dial/Wheel Setup**) step Min.SS; otherwise it passes through, so a camera-assigned function such as exposure compensation keeps working. Edit mode clears whenever the label hides.
+   * Renders a `"Min.SS <ss>"` `GEN_Label` (`28×21` font `0x0207a00e`, offset `-28.0f`) above the shutter speed whenever Min.SS is on and eligible. Colour priority: steady red `0x0207a004` while editing, Sony Yellow `0x0207a003` + `625 ms` blink when live shutter speed is slower than the target, otherwise steady white `0x0207a000`.
 3. **Android 2.3.7 `/android` chroot (PlayMemories Camera Apps):**
    * `patch/A6000-MinSS.apk` bundles all RAM-mod files (`iso_min_ss.ko`, `iso_min_ss.sh`, `gui_patch`, `gui_min_ss.sh`, `autorun.sh`) inside `assets/mods/`, extracts them into the app's ext2 private directory (`context.getFilesDir()` = `/android/data/data/com.a6000.minss/files/`), and calls Sony's `bootin.elf` UIPC (`0x0094020a` / `0x00940005`) via `libminss_ipc.so` to execute `autorun.sh` as native Linux `root`.
    * Listens for `PackageManagerService.intent.action.ACTION_PACKAGE_LIST_ADDED` (WBI hibernation resume `im_type=8` after battery pull) and `BOOT_COMPLETED` (cold boot) to automatically re-load the RAM mods; stores crash-persistent `.boot_pending` (3 s dead-man guard), `disabled` mirror, and auto-saved `min_ss.conf` settings (via debounced 1 s background saver) on real NAND flash (`/android/data/local/mods/`).
@@ -104,9 +105,9 @@ sh /android/data/local/tmp/iso_min_ss.sh load
 sh /android/data/local/tmp/gui_min_ss.sh load
 ```
 
-## 6. Current Status (v1.0.0 Release)
+## 6. Current Status (v1.1.0)
 
 * **Complete & live-verified end-to-end on Sony A6000 (ILCE-6000) v3.21 hardware:**
   * AE Min.SS kernel module (`iso_min_ss.ko`) — fixed speeds + focal-length-relative presets (`SLW-`..`FST+`), live-confirmed `[ae_ctx + 0x51c]` holds 35mm-equivalent FL (`53mm` on a 35mm f/1.8 lens), cached `p_base_tv` for instant REL warning, manual-lens sentinel guard, exposed `saved_mode` for toggle memory persistence.
-  * GUI HUD & native controls (`gui_patch` v5 / `MSS5`) — `28×21` `Min.SS <ss>` label above shutter speed, Yellow + 625 ms blink warning (steady visible yellow while scrolling), ISO long-press toggle, Dial/Wheel Setup–aware adjustment.
+  * GUI HUD & native controls (`gui_patch` v6 / `MSS6`): `28×21` `Min.SS <ss>` label above shutter speed, yellow + 625 ms blink warning, ISO long-press edit mode (red label) with Dial/Wheel Setup–aware adjustment. v6 changes (edit mode, red style, app-only on/off) pass offline verification but are **not yet live-verified on hardware**.
   * All-in-one persistent APK (`patch/A6000-MinSS.apk` v1.0.0) — live-verified installing via PMCA/ADB, extracting to ext2 `getFilesDir()`, loading/unloading AE + GUI modules via `bootin.elf` UIPC with live 500 ms polling D-pad UI, WBI battery-pull `BootReceiver` AutoStart, and automatic Min.SS setting persistence across battery pulls.

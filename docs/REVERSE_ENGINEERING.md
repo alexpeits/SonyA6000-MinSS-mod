@@ -77,20 +77,20 @@ Cache maintenance inside `stop_machine()`: calls `cpu_cache.coherent_kern_range`
 
 ---
 
-## 3. GUI HUD & Native Controls (`src/gui/` → `patch/gui_patch`, v5 / `"MSS5"`)
+## 3. GUI HUD & Native Controls (`src/gui/` → `patch/gui_patch`, v6 / `"MSS6"`)
 
 ### 3.1 `viewUnified2.so` Memory Layout & Hooks
 
-* **Code cave:** `viewUnified2.so + 0x0043ba00..0x0043bfff` (`1536 B` max; `MSS5` uses `1284 B`, `252 B` free).
+* **Code cave:** `viewUnified2.so + 0x0043ba00..0x0043bfff` (`1536 B` max; `MSS6` uses `1296 B`, `240 B` free).
   * Cave header (`+0x00`): `gui_mode` (`0=OFF, 1=AUTO, 2=FORCE white, 3=WARN yellow+blink`)
-  * Cave header (`+0x04`): `payload_magic` = `0x4d535335` (`"MSS5"`)
+  * Cave header (`+0x04`): `payload_magic` = `0x4d535336` (`"MSS6"`)
 * **RW scratch (`g_state`, 28 B):** `viewUnified2.so + 0x004cafe0..0x004caffb` (tail of anonymous `.bss` page ending at `0x4cb000`; `4 B` free):
   * `+0`: `saved_widget` (`ACT_IconShutterSpeed *`)
   * `+4`: `right_state` (`0=IDLE, 1=ARMED, 2=TOGGLED`)
   * `+8`: `down_sec`, `+12`: `down_nsec` (`CLOCK_MONOTONIC`)
   * `+16`: `child_label` (`GEN_Label *`)
-  * `+20`: `child_style` (`0=white, 1=yellow+blink, 0xFF=hidden`)
-  * `+24`: `dial_hold` (`1` on dial step → reset blink timer & force `alpha=255` so label stays steady visible yellow while scrolling)
+  * `+20`: `child_style` (`0=white, 1=yellow+blink, 2=red, 0xFF=hidden`)
+  * `+24`: `edit` (`1` while editing Min.SS after an ISO long-press; cleared whenever the label hides). `gui_patch` zeroes all 7 words on install and unload.
 * **Three atomic 4-byte hooks (linked via `src/gui/view2_link.S` + `src/gui/view2_hook.ld`):**
   1. **`0x273ae8` (`ACT_IconShutterSpeed::update`):** replaces `bl PAS_LabelFixedFont::setVariantInfo` (`0x2ed714`) with `bl hook_shutter_label`. Preserved regs at call site: `r5 = ACT_IconShutterSpeed *this`, `r8 = live_num`, `sl = live_den`.
   2. **`0x2c62ac` (`~ACT_IconShutterSpeed`):** replaces `blx AppWidgetBase::deleteOwnListEv@plt` (`0x0e6d6c`) with `bl hook_shutter_dtor` (stops blink, calls `~GEN_Label`, frees `child_label`, clears `saved_widget`).
@@ -107,8 +107,9 @@ Cache maintenance inside `stop_machine()`: calls `cpu_cache.coherent_kern_range`
 | `BKUP_DIAL_SETUP` | `0x0107076b` | Read via `Backup_read`: `0` → Top=S/S Rear=F/No.; `1` → Top=F/No. Rear=S/S |
 | `LONG_PRESS_NS` | `400000000` | 400 ms hold threshold (`SYS_clock_gettime` `CLOCK_MONOTONIC`) |
 
-* **Long-press ISO:** `DOWN` arms timer and swallows; `HOLD` or `UP` ≥ 400 ms writes `"T"` to `/sys/module/iso_min_ss/parameters/ui` and calls `ACT_IconShutterSpeed::update` (`0x273820`) for instant repaint. Short tap (`UP` < 400 ms) replays stock Right D-pad `DOWN` to open the normal ISO menu.
-* **Dial/Wheel:** Only intercepts the S/S dial/wheel (per `BKUP_DIAL_SETUP`) when Min.SS is active (`ui` starts with `'M'`). Writes `"+"`/`"-"` and immediately repaints HUD; primary F/No. dial stays Aperture.
+* **On/off:** only from the app. `autorun.sh` sets `mode` to `saved_mode` (default `2`) after every load, so a loaded module always enforces Min.SS. The payload never writes `"T"`.
+* **Long-press ISO:** only while `ui` starts with `'M'` (Min.SS on and eligible); otherwise the key is fully stock. `DOWN` arms the timer and swallows; `HOLD` or `UP` ≥ 400 ms flips `g_state.edit` and calls `ACT_IconShutterSpeed::update` (`0x273820`) for an instant repaint. Short tap (`UP` < 400 ms) replays stock Right D-pad `DOWN` to open the normal ISO menu.
+* **Dial/Wheel:** only intercepts the S/S dial/wheel (per `BKUP_DIAL_SETUP`) while `g_state.edit == 1` and `ui` starts with `'M'`. Writes `"+"`/`"-"` and repaints the HUD. Outside edit mode the event passes through untouched, so a camera-assigned function such as exposure compensation keeps working.
 
 ### 3.3 Hard-Won `GEN_Label` Rendering Traps (DO NOT REGRESS!)
 
@@ -130,9 +131,10 @@ Every one of these caused invisible text or crashes until verified in stock `vie
    * Style White: `0x0207a000` (`#DDDDDD` + black outline)
    * Style Yellow: `0x0207a003` (`#DDDD00` + black outline) + `startBlink(625)` ms
    * `lineGap = 36`, `autoLine = 0`, `lineBreakType = 0`, `truncation = 0`, `scroll = 0`, size `260.0f × 36.0f`.
-6. **Steady-yellow dial scrolling (verified in `libObj.so` `GEN_Label::startBlink` `0x11ac7c` / `stopBlink` `0x11a4c4` / `WidgetSystem::addTimer` `0x5b2698`):**
+6. **Blink and colour changes (verified in `libObj.so` `GEN_Label::startBlink` `0x11ac7c` / `stopBlink` `0x11a4c4` / `WidgetSystem::addTimer` `0x5b2698`):**
    * `startBlink(625)` records `start_ms = now`, schedules ticks at `+625 ms, +1250 ms, ...`, and immediately sets `alpha = 0` (`(0 / 625) & 1 == 0`) via `vtable[+0x44]`.
-   * On each dial step in warning state, our hook calls `stopBlink()` → `setFontStyle(yellow)` → `startBlink(625)` → `lbl->vtable[+0x44](lbl, 255)` (`setAlpha(255)`). The text stays solid visible yellow while scrolling; ~1.25 s after stopping, the `+1250 ms` timer tick resumes normal 625 ms blinking even on a static scene.
+   * Colour is reapplied only when `child_style` changes. Every change calls `stopBlink()` first. Yellow then calls `setFontStyle(yellow)` → `startBlink(625)` → `lbl->vtable[+0x44](lbl, 255)` so the warning appears at once instead of starting invisible. White and red are steady.
+   * **Red `0x0207a004`** is `style_cmn.uxc` entry 4 (`#DD0000` + black outline, same record layout as white entry 0 and yellow entry 3). Stock `ACT_AutoFramePerformed` passes it to `GEN_Label::setFontStyle` through a `PAS_LabelCustom` wrapper (`0x26fa28` → `0x31b57e`). In the `.uxc` file the record ID carries a `0x26` type byte (`0x2607a004`).
 7. **Warn comparison:** `live_num * min_den > live_den * min_num` (all 4 guarded non-zero; max product 128,000, zero 32-bit overflow risk).
 8. **ARM32 PLT veneers in `view2_link.S`:** Many PLT stubs in `viewUnified2.so` have 4-byte Thumb-to-ARM veneers immediately preceding the ARM32 PLT entry; every symbol in `src/gui/view2_link.S` points to the verified ARM32 PLT address so `arm-linux-gnu-ld` emits `blx` properly.
 

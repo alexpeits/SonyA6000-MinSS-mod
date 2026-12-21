@@ -21,6 +21,7 @@ import android.widget.TextView;
  * - 2x2 D-pad button grid: Apply Min.SS mod | Turn off Min.SS mod, AutoStart | Exit
  * - Automatic 500ms state-driven polling so status & logs refresh immediately after every action
  * - Always-visible quick controls cheatsheet and boot.log at the bottom
+ * - Apply and Turn off are the Min.SS on/off switch; the camera controls only edit the speed
  */
 public class MainActivity extends Activity
         implements Runnable, View.OnClickListener, View.OnFocusChangeListener {
@@ -187,8 +188,9 @@ public class MainActivity extends Activity
 
         TextView hintBody = new TextView(this);
         hintBody.setText(
-                "Hold Right (ISO) >= 0.4s: Toggle ON/OFF   |   Dial/Wheel: Change speed\n"
-                + "MENU: Exit app");
+                "Apply turns Min.SS on, Turn off restores stock camera behaviour\n"
+                + "Hold ISO (Right) >= 0.4s: start or stop setting Min.SS (label turns red)\n"
+                + "While red, the S/S dial/wheel changes Min.SS   |   MENU: Exit app");
         hintBody.setTextColor(COLOR_MUTED);
         hintBody.setTextSize(10.5f);
         hintBox.addView(hintBody);

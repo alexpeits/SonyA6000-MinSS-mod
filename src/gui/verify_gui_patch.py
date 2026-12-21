@@ -19,6 +19,11 @@ VIEW2_SO = os.path.join(
     "firmware/unpacked/a6000_321/firmware.tar_unpacked/0700_part_image/dev/"
     "nflasha15_unpacked_unpacked/lib/viewUnified2.so",
 )
+STYLE_UXC = os.path.join(
+    ROOT_DIR,
+    "firmware/unpacked/a6000_321/firmware.tar_unpacked/0700_part_image/dev/"
+    "nflasha15_unpacked_unpacked/share/app/style_cmn.uxc",
+)
 
 HOOK_HUD_OFF = 0x273AE8
 HOOK_DTOR_OFF = 0x2C62AC
@@ -29,7 +34,10 @@ STATE_OFF = 0x4CAFE0
 ORIG_HUD_WORD = 0xFE14F079   # 79 f0 14 fe : bl  0x2ed714
 ORIG_DTOR_WORD = 0xED5EF620  # 20 f6 5e ed : blx 0x0e6d6c
 ORIG_GFE_WORD = 0x43F8E92D   # 2d e9 f8 43 : stmdb sp!, {r3-r9, lr}
-PAYLOAD_MAGIC = 0x4D535335   # "MSS5"
+PAYLOAD_MAGIC = 0x4D535336   # "MSS6"
+STYLE_WHITE = 0x0207A000     # style_cmn.uxc entry 0, #DDDDDD
+STYLE_YELLOW = 0x0207A003    # style_cmn.uxc entry 3, #DDDD00 (violation warning)
+STYLE_RED = 0x0207A004       # style_cmn.uxc entry 4, #DD0000 (edit mode)
 
 
 def fail(msg):
@@ -135,7 +143,25 @@ def verify_binary():
     magic_word = struct.unpack_from("<I", payload, 4)[0]
     if magic_word != PAYLOAD_MAGIC:
         fail(f"Bad payload magic at +4: 0x{magic_word:08x} != 0x{PAYLOAD_MAGIC:08x}")
-    print(f"  OK  Embedded blobs: 3x4B hooks, payload={pay_len}B ({1536 - pay_len}B free), magic='MSS5'")
+    print(f"  OK  Embedded blobs: 3x4B hooks, payload={pay_len}B ({1536 - pay_len}B free), magic='MSS6'")
+    for name, style in [("white", STYLE_WHITE), ("yellow", STYLE_YELLOW), ("red", STYLE_RED)]:
+        if struct.pack("<I", style) not in payload:
+            fail(f"Payload is missing the {name} label style 0x{style:08x}")
+    print("  OK  Label styles present: white 0x0207a000, yellow 0x0207a003, red 0x0207a004")
+
+    # Each style record in style_cmn.uxc starts with its ID, stored with a 0x26
+    # type byte in place of the resource ID's 0x02 (0x0207a004 -> 0x2607a004).
+    # The RGBA text colour sits 12 bytes after the ID.
+    uxc = open(STYLE_UXC, "rb").read()
+    for name, style, rgba in [
+        ("white", STYLE_WHITE, b"\xdd\xdd\xdd\xff"),
+        ("yellow", STYLE_YELLOW, b"\xdd\xdd\x00\xff"),
+        ("red", STYLE_RED, b"\xdd\x00\x00\xff"),
+    ]:
+        idx = uxc.find(struct.pack("<I", (style & 0x00FFFFFF) | 0x26000000))
+        if idx == -1 or uxc[idx + 12 : idx + 16] != rgba:
+            fail(f"style_cmn.uxc does not define {name} 0x{style:08x} as #{rgba[:3].hex()}")
+    print("  OK  style_cmn.uxc colours match: #dddddd, #dddd00, #dd0000")
 
     print("\n=== [2] Verifying stock viewUnified2.so signatures (3 hook sites + cave) ===")
     v2 = bytearray(open(VIEW2_SO, "rb").read())

@@ -217,7 +217,7 @@ public final class ModDeployer {
         String ftv = readTrimmedFile(SYSFS_PARAM_DIR + "/fixed_tv");
 
         if ("0".equals(mode)) {
-            return "Off (hold Right/ISO in A + ISO AUTO)";
+            return "Off (press Apply Min.SS mod)";
         } else if ("1".equals(mode)) {
             return "AUTO " + decodeEvShift(ev);
         } else if ("2".equals(mode)) {
