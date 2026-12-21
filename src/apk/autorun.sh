@@ -125,6 +125,25 @@ restore_saved_setting() {
     esac
 }
 
+# Min.SS is switched on and off by loading and unloading the mod from the app,
+# so a loaded module must always enforce it. iso_min_ss.ko starts with mode=0,
+# and min_ss.conf files saved by older versions may hold mode=0 too; both are
+# replaced with the remembered mode (1 = focal-length relative, 2 = fixed).
+ensure_minss_on() {
+    [ -w "${PARAM_DIR}/mode" ] || return 0
+    _em=""
+    read _em < "${PARAM_DIR}/mode" 2>/dev/null
+    [ "$_em" = "0" ] || return 0
+    _es=""
+    read _es < "${PARAM_DIR}/saved_mode" 2>/dev/null
+    case "$_es" in
+        1|2) ;;
+        *) _es=2 ;;
+    esac
+    echo "$_es" > "${PARAM_DIR}/mode" 2>/dev/null
+    log "Min.SS switched on (mode=${_es})."
+}
+
 stop_saver() {
     if [ -f "$SAVER_PID_FILE" ]; then
         read _spid < "$SAVER_PID_FILE" 2>/dev/null
@@ -310,6 +329,7 @@ if refresh_gui_status; then
 fi
 if [ "$_ae_loaded" -eq 1 ] && [ "$_gui_loaded" -eq 1 ]; then
     rm -f "$PENDING_FLAG" 2>/dev/null
+    ensure_minss_on
     start_saver
     log "OK: AE + GUI already loaded (no-op)."
     cleanup_lock
@@ -328,6 +348,7 @@ if [ "$_ae_loaded" -eq 0 ]; then
     if sh "${MODS_DIR}/iso_min_ss.sh" load >> "$LOG_FILE" 2>&1; then
         log "OK: iso_min_ss.ko loaded."
         restore_saved_setting
+        ensure_minss_on
     else
         log "FAIL: iso_min_ss.sh load failed."
         rm -f "$PENDING_FLAG" 2>/dev/null
@@ -338,6 +359,7 @@ if [ "$_ae_loaded" -eq 0 ]; then
     fi
 else
     log "[1/2] iso_min_ss.ko already loaded."
+    ensure_minss_on
 fi
 
 # 2. Wait for im.elf / viewUnified2.so, then install GUI HUD + Controls hook

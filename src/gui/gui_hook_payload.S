@@ -2,33 +2,47 @@
  * gui_hook_payload.S — Position-independent Thumb-2 RAM-only HUD & Native
  * Controls payload for Sony ILCE-6000 (A6000) v3.21 /usr/lib/viewUnified2.so
  *
- * Linked at cave 0x0043ba00..0x0043bfff (max 1536 bytes) alongside 24-byte RW
- * scratch at 0x004cafe0..0x004caff7 (tail of viewUnified2.so anonymous .bss).
+ * Linked at cave 0x0043ba00..0x0043bfff (max 1536 bytes) alongside 28-byte RW
+ * scratch at 0x004cafe0..0x004caffb (tail of viewUnified2.so anonymous .bss).
+ *
+ * Min.SS itself is switched on and off from the Android app, which writes
+ * /sys/module/iso_min_ss/parameters/mode. This payload never turns it on or off.
  *
  * Three 4-byte-aligned hooks in viewUnified2.so:
  *   1. 0x273ae8 (ACT_IconShutterSpeed::update):
- *        Leaves the stock shutter speed label 100% untouched and attaches a
- *        dedicated smaller child GEN_Label (Sony native 0x0207a00e, 28x21)
- *        directly above it showing "Min.SS <ss>" (e.g. "Min.SS 1/400",
- *        "Min.SS FAST"). When live shutter speed drops slower than the active
- *        Min.SS target (live_num * min_den > live_den * min_num), the child
- *        switches to Sony Yellow (0x0207a003) + native 625ms blink; otherwise
- *        it renders steady Sony White (0x0207a000).
+ *        Leaves the stock shutter speed label untouched and attaches a
+ *        separate GEN_Label (Sony native 0x0207a01a, 24x18) above it showing
+ *        the Min.SS value without the module's "Min.SS " prefix (e.g. "1/400",
+ *        "FAST") whenever Min.SS is on in Still A + ISO AUTO. Colour, in
+ *        priority order:
+ *          - red (0x0207a004), steady, while the user is editing Min.SS
+ *          - yellow (0x0207a003) with Sony's 625 ms blink when the live shutter
+ *            speed is slower than the target (live_num * min_den > live_den * min_num)
+ *          - green (0x0207a01f, #118800), steady, otherwise
  *   2. 0x2c62ac (ACT_IconShutterSpeed::~ACT_IconShutterSpeed):
- *        Cleanly stops blink, destroys/frees the child GEN_Label, and clears
- *        g_state.saved_widget on teardown.
+ *        Stops the blink, destroys and frees the label, and clears
+ *        g_state.saved_widget when the widget is torn down.
  *   3. 0x182400 (getFuncEvent):
- *        Intercepts ONLY in Still Aperture Priority live view (funcEventMode == 4):
- *          - Long-press Right D-pad (ISO, >= 400ms or HW hold 0x15010094):
- *              toggles Min.SS ON/OFF when eligible (Still A + ISO AUTO) and
- *              immediately repaints HUD; short tap replays stock Right D-pad.
- *          - Secondary Dial/Wheel (following Sony "Dial/Wheel Setup" BackupID
- *              0x0107076b) when Min.SS is ON: steps Min.SS faster/slower live
- *              and immediately repaints HUD; primary dial stays Aperture.
+ *        Acts only in Still Aperture Priority live view (funcEventMode == 4)
+ *        while Min.SS is on and eligible:
+ *          - Long-press Right D-pad (ISO, >= 400 ms or HW hold 0x15010094)
+ *              enters or leaves edit mode and repaints the HUD. A short tap
+ *              replays the stock Right D-pad press so the ISO menu still opens.
+ *          - In edit mode only, the S/S dial or wheel (per Sony "Dial/Wheel
+ *              Setup", BackupID 0x0107076b) steps Min.SS faster or slower.
+ *              Outside edit mode the dial passes through to the camera, so a
+ *              user-assigned function such as exposure compensation keeps working.
+ *        Edit mode ends 5 s after the last ISO long-press or wheel step
+ *        (CLOCK_MONOTONIC). The check runs whenever the label repaints or
+ *        an ISO or wheel event arrives, so in a completely static scene the
+ *        label can stay red until the next repaint, but the wheel already
+ *        belongs to the camera again. Edit mode is also cleared whenever the
+ *        label is hidden (Min.SS off, or the camera leaves Still A + ISO AUTO)
+ *        and after a battery pull, because gui_patch zeroes g_state on install.
  *
  * Runtime control words in cave header:
- *   +0x00 : gui_mode      (0=OFF, 1=AUTO, 2=FORCE white preview, 3=WARN yellow+blink preview)
- *   +0x04 : payload_magic (0x4d535335 = "MSS5")
+ *   +0x00 : gui_mode      (0=OFF, 1=AUTO, 2=FORCE green preview, 3=WARN yellow+blink preview)
+ *   +0x04 : payload_magic (0x4d535339 = "MSS9")
  */
 
     .syntax unified
@@ -49,11 +63,12 @@
 /* ===== g_state Layout (28 bytes at viewUnified2.so base + 0x004cafe0) ===== */
     .equ ST_SAVED_WIDGET,   0           /* ACT_IconShutterSpeed *this (or 0) */
     .equ ST_RIGHT_STATE,    4           /* 0=IDLE, 1=ARMED, 2=TOGGLED */
-    .equ ST_DOWN_SEC,       8           /* CLOCK_MONOTONIC tv_sec at Right DOWN */
-    .equ ST_DOWN_NSEC,      12          /* CLOCK_MONOTONIC tv_nsec at Right DOWN */
+    .equ ST_DOWN_SEC,       8           /* CLOCK_MONOTONIC tv_sec of Right DOWN or last edit activity */
+    .equ ST_DOWN_NSEC,      12          /* CLOCK_MONOTONIC tv_nsec of the same */
     .equ ST_CHILD_LABEL,    16          /* GEN_Label *child (or 0) */
-    .equ ST_CHILD_STYLE,    20          /* 0=white, 1=yellow+blink, 0xFF=hidden */
-    .equ ST_DIAL_HOLD,      24          /* 1=dial just stepped -> keep steady visible yellow */
+    .equ ST_CHILD_STYLE,    20          /* 0=green, 1=yellow+blink, 2=red, 0xFF=hidden */
+    .equ ST_EDIT,           24          /* 1=editing Min.SS (long-press ISO), dial steps Min.SS */
+    .equ EDIT_TIMEOUT_S,    5           /* leave edit mode after 5 s without ISO or wheel activity */
 
 /* ===== Sony A6000 v3.21 Constants ===== */
     .equ GEN_LABEL_SIZE,    0x360       /* verified sizeof(GEN_Label) = 864 bytes */
@@ -76,7 +91,7 @@ gui_mode:
     .word   1                           /* 0=OFF, 1=AUTO, 2=FORCE, 3=WARN */
     .global payload_magic
 payload_magic:
-    .word   0x4d535335                  /* "MSS5" version fingerprint */
+    .word   0x4d535339                  /* "MSS9" version fingerprint */
 
 
 /* =========================================================================
@@ -145,10 +160,10 @@ hook_shutter_label:
 
     /* Split label and target fraction at '\t': sp[0..] = "\xEF\xBB\xBFMin.SS 1/400\t1/400" */
     add     r2, sp, #3
-    movs    r7, #0                      /* default warn = 0 (white) */
+    movs    r7, #0                      /* default style = 0 (green) */
 .L_hsl_find_tab:
     ldrb    r3, [r2, #0]
-    cbz     r3, .L_hsl_auto_ready       /* no tab -> display text in white */
+    cbz     r3, .L_hsl_auto_ready       /* no tab -> display text in green */
     cmp     r3, #'\t'
     beq     .L_hsl_got_tab
     adds    r2, r2, #1
@@ -183,12 +198,31 @@ hook_shutter_label:
     movhi   r7, #1                      /* slower than Min.SS -> Yellow + Blink! */
 
 .L_hsl_auto_ready:
+    /* Edit mode takes priority over the warning: steady red while editing */
+    mov     r0, r4
+    bl      edit_active
+    cbz     r0, 1f
+    movs    r7, #2
+1:
+    /* Show only the value: the module's label is "Min.SS <value>" at sp[3..],
+     * so the value starts at sp[10]. Move the BOM to sp[7..9] over "SS " and
+     * draw from sp+7. If the prefix isn't there, draw the whole label. */
     mov     r6, sp                      /* r6 = label_ptr */
+    ldrb    r0, [sp, #9]
+    cmp     r0, #' '
+    bne     .L_hsl_render
+    movs    r0, #0xef
+    strb    r0, [sp, #7]
+    movs    r0, #0xbb
+    strb    r0, [sp, #8]
+    movs    r0, #0xbf
+    strb    r0, [sp, #9]
+    add     r6, sp, #7
     b       .L_hsl_render
 
 .L_hsl_force_white:
     adr.w   r6, str_preview_lbl
-    movs    r7, #0                      /* white, steady */
+    movs    r7, #0                      /* green, steady */
     b       .L_hsl_render
 
 .L_hsl_force_warn:
@@ -196,7 +230,7 @@ hook_shutter_label:
     movs    r7, #1                      /* yellow + blink */
 
 .L_hsl_render:
-    /* r4 = &g_state, r5 = shutter this, r6 = label_ptr, r7 = warn (0|1) */
+    /* r4 = &g_state, r5 = shutter this, r6 = label_ptr, r7 = style (0 green, 1 yellow, 2 red) */
     mov     r0, r4
     mov     r1, r5
     bl      ensure_child_label          /* r0 = GEN_Label *lbl */
@@ -217,29 +251,33 @@ hook_shutter_label:
     add     r1, sp, #32                 /* &out */
     bl      sym_setLocalPos_plt
 
-    /* Consume dial-scroll hold flag: when scrolling while in warning state, reset
-     * the blink timer and force alpha=255 so the text stays solid visible yellow
-     * during scrolling and automatically resumes blinking ~1.25s after stopping. */
-    ldr     r2, [r4, #ST_DIAL_HOLD]
-    movs    r3, #0
-    str     r3, [r4, #ST_DIAL_HOLD]
-
-    /* Update color + blink when state changes, or on dial step while in warn state */
+    /* Reapply colour and blink only when the style changes, so an ongoing
+     * yellow blink keeps its rhythm across repaints */
     ldr     r1, [r4, #ST_CHILD_STYLE]
     cmp     r1, r7
-    bne     .L_hsl_apply_style
-    cbz     r7, .L_hsl_set_text
-    cbz     r2, .L_hsl_set_text
-
-.L_hsl_apply_style:
+    beq     .L_hsl_set_text
     str     r7, [r4, #ST_CHILD_STYLE]
-    cbz     r7, .L_hsl_style_white
-
-    /* Warning state: stop any prior timer, apply Sony Yellow (#DDDD00 + black outline),
-     * start fresh 625ms blink timer, then force alpha=255 (vtable+0x44, verified in
-     * libObj.so GEN_Label::stopBlink) so text stays readable while scrolling. */
     mov     r0, r5
-    bl      sym_stopBlink_plt
+    bl      sym_stopBlink_plt           /* every style change starts from a stopped blink */
+    cmp     r7, #1
+    beq     .L_hsl_style_yellow
+
+    /* Green (#118800) or red (#DD0000), both steady with Sony's black outline.
+     * Red 0x0207a004 is the same style stock ACT_AutoFramePerformed passes to
+     * GEN_Label::setFontStyle. */
+    ldr.w   r1, .L_c_style_normal
+    cmp     r7, #2
+    bne     2f
+    ldr.w   r1, .L_c_style_red
+2:
+    mov     r0, r5
+    bl      sym_setFontStyle_plt
+    b       .L_hsl_set_text
+
+.L_hsl_style_yellow:
+    /* Yellow (#DDDD00) with a fresh 625 ms blink. startBlink sets alpha to 0
+     * straight away, so force alpha=255 (vtable+0x44, verified in libObj.so
+     * GEN_Label::stopBlink) to make the warning appear immediately. */
     mov     r0, r5
     ldr.w   r1, .L_c_style_yellow
     bl      sym_setFontStyle_plt
@@ -251,15 +289,6 @@ hook_shutter_label:
     ldr     r3, [r5, #0]
     ldr     r3, [r3, #0x44]
     blx     r3
-    b       .L_hsl_set_text
-
-.L_hsl_style_white:
-    /* Normal state: stop blink + Sony White (#DDDDDD + black outline) */
-    mov     r0, r5
-    bl      sym_stopBlink_plt
-    mov     r0, r5
-    ldr.w   r1, .L_c_style_white
-    bl      sym_setFontStyle_plt
 
 .L_hsl_set_text:
     mov     r0, r5
@@ -274,7 +303,10 @@ hook_shutter_label:
     b       .L_hsl_ret
 
 .L_hsl_hide:
-    /* Min.SS OFF or ineligible: keep label allocated, just stop blink & clear text */
+    /* Min.SS off or ineligible: leave edit mode, keep the label allocated,
+     * stop the blink and clear the text */
+    movs    r1, #0
+    str     r1, [r4, #ST_EDIT]
     ldr     r5, [r4, #ST_CHILD_LABEL]
     cbz     r5, .L_hsl_ret
     ldr     r1, [r4, #ST_CHILD_STYLE]
@@ -380,7 +412,7 @@ ensure_child_label:
     bl      sym_setDirType_plt
 
     mov     r0, r6
-    movs    r1, #36                     /* lineGap = 36 (matches 28x21 font + outline) */
+    movs    r1, #36                     /* lineGap = 36 (single line, so only spacing) */
     bl      sym_setLineGap_plt
 
     mov     r0, r6
@@ -400,11 +432,11 @@ ensure_child_label:
     bl      sym_setScroll_plt
 
     mov     r0, r6
-    ldr.w   r1, .L_c_font_size          /* 0x0207a00e: 28px x 21px native Sony font */
+    ldr.w   r1, .L_c_font_size          /* 0x0207a01a: 24px x 18px native Sony font */
     bl      sym_setFontSize_plt
 
     mov     r0, r6
-    ldr.w   r1, .L_c_style_white        /* 0x0207a000: White #DDDDDD + Black outline */
+    ldr.w   r1, .L_c_style_normal       /* 0x0207a01f: Green #118800 + Black outline */
     bl      sym_setFontStyle_plt
 
     mov     r0, r6
@@ -416,13 +448,13 @@ ensure_child_label:
     bl      sym_setHAlign_plt
 
     mov     r0, r6
-    ldr.w   r1, .L_f_260                /* width = 260.0f (plenty for "Min.SS 1/4000") */
+    ldr.w   r1, .L_f_260                /* width = 260.0f (plenty for "1/4000") */
     ldr.w   r2, .L_f_36                 /* height = 36.0f */
     bl      sym_gen_setSize_plt
 
     str     r6, [r4, #ST_CHILD_LABEL]
     movs    r1, #0
-    str     r1, [r4, #ST_CHILD_STYLE]   /* initialized as White, steady */
+    str     r1, [r4, #ST_CHILD_STYLE]   /* initialized as green, steady */
 
 .L_ecl_ok:
     mov     r0, r6
@@ -548,15 +580,15 @@ hook_get_func_event:
     b       .L_gfe_stock
 
 .L_right_down:
-    /* Case 2: 0x15010092 (DOWN) — arm only if eligible (Still A + ISO AUTO) */
+    /* Case 2: 0x15010092 (DOWN): arm only while Min.SS is on in Still A + ISO AUTO */
     mov     r0, sp
     movs    r1, #11
     bl      read_ui_param
     cmp     r0, #1
     blt     .L_right_down_stock
     ldrb    r1, [sp, #0]
-    cmp     r1, #'0'                    /* '0' = ineligible (e.g. Manual ISO) -> stock */
-    beq     .L_right_down_stock
+    cmp     r1, #'M'                    /* "-" (off) or "0" (ineligible): stock ISO key */
+    bne     .L_right_down_stock
 
     movs    r0, #CLOCK_MONOTONIC
     add     r1, sp, #12
@@ -586,13 +618,20 @@ hook_get_func_event:
     str     r2, [r5, #ST_RIGHT_STATE]
 
 .L_right_do_toggle:
-    movs    r0, #'T'
-    bl      write_ui_cmd
+    /* Enter or leave edit mode, then repaint so the label turns red or back.
+     * edit_active() first drops a timed-out edit mode, so a long-press after
+     * the timeout enters edit mode instead of leaving it. */
+    mov     r0, r5
+    bl      edit_active
+    eor     r0, r0, #1
+    str     r0, [r5, #ST_EDIT]
+    mov     r0, r5
+    bl      stamp_activity
     mov     r0, r5
     bl      refresh_hud
     b       .L_gfe_swallow
 
-/* --- Secondary Dial / Wheel: Adjust Min.SS Following "Dial/Wheel Setup" --- */
+/* --- S/S Dial / Wheel: step Min.SS in edit mode, per "Dial/Wheel Setup" --- */
 .L_gfe_dial:
     push    {r4, r5, r6, r7, r8, lr}    /* 24 bytes */
     sub     sp, sp, #24                 /* [sp+0..11]=ui_buf, [sp+20]=u8 dial_setup */
@@ -600,7 +639,13 @@ hook_get_func_event:
     bl      get_state_ptr
     mov     r5, r0
 
-    /* Only intercept when Min.SS is actively ON in Still A + ISO AUTO ('M...') */
+    /* Outside edit mode the dial belongs to the camera (e.g. exposure compensation) */
+    mov     r0, r5
+    bl      edit_active
+    cmp     r0, #0
+    beq     .L_gfe_fallthrough
+
+    /* Only step while Min.SS is on in Still A + ISO AUTO ('M...') */
     mov     r0, sp
     movs    r1, #11
     bl      read_ui_param
@@ -638,8 +683,8 @@ hook_get_func_event:
     moveq   r0, #'+'
     movne   r0, #'-'
     bl      write_ui_cmd
-    movs    r0, #1
-    str     r0, [r5, #ST_DIAL_HOLD]     /* pause blink phase while scrolling */
+    mov     r0, r5
+    bl      stamp_activity              /* each step restarts the edit timeout */
     mov     r0, r5
     bl      refresh_hud
 
@@ -744,7 +789,7 @@ read_ui_param:
     pop     {r4, r5, r6, r7, r8, pc}
 
 
-/* write_ui_cmd(r0 = cmd_char: 'T', '+', or '-') */
+/* write_ui_cmd(r0 = cmd_char: '+' or '-') */
     .thumb_func
 write_ui_cmd:
     push    {r4, r5, r7, lr}
@@ -774,6 +819,60 @@ write_ui_cmd:
     pop     {r4, r5, r7, pc}
 
 
+/* stamp_activity(r0 = &g_state): record now (CLOCK_MONOTONIC) as the last
+ * edit-mode activity, in the same slot the long-press timer uses. */
+    .thumb_func
+stamp_activity:
+    push    {r4, r5, r7, lr}            /* 16 bytes: 8-byte aligned */
+    sub     sp, sp, #8                  /* struct timespec */
+    mov     r4, r0
+    movs    r0, #CLOCK_MONOTONIC
+    mov     r1, sp
+    movw    r7, #SYS_clock_gettime
+    svc     #0
+    ldr     r0, [sp, #0]
+    ldr     r1, [sp, #4]
+    str     r0, [r4, #ST_DOWN_SEC]
+    str     r1, [r4, #ST_DOWN_NSEC]
+    add     sp, sp, #8
+    pop     {r4, r5, r7, pc}
+
+
+/* edit_active(r0 = &g_state) -> r0 = 1 if editing, else 0.
+ * Leaves edit mode once EDIT_TIMEOUT_S have passed since the last ISO or
+ * wheel activity. If the clock can't be read, edit mode is kept. */
+    .thumb_func
+edit_active:
+    push    {r4, r5, r7, lr}            /* 16 bytes: 8-byte aligned */
+    sub     sp, sp, #8                  /* struct timespec */
+    mov     r4, r0
+    ldr     r0, [r4, #ST_EDIT]
+    cbz     r0, .L_ea_ret               /* not editing: return 0 */
+    movs    r0, #CLOCK_MONOTONIC
+    mov     r1, sp
+    movw    r7, #SYS_clock_gettime
+    svc     #0
+    cbnz    r0, .L_ea_yes
+    ldr     r0, [sp, #0]                /* now.sec */
+    ldr     r1, [sp, #4]                /* now.nsec */
+    ldr     r2, [r4, #ST_DOWN_SEC]
+    ldr     r3, [r4, #ST_DOWN_NSEC]
+    subs    r0, r0, r2                  /* whole seconds elapsed, */
+    cmp     r1, r3
+    it      lt
+    sublt   r0, r0, #1                  /* borrowing when nsec went backwards */
+    cmp     r0, #EDIT_TIMEOUT_S
+    blt     .L_ea_yes
+    movs    r0, #0
+    str     r0, [r4, #ST_EDIT]          /* timed out */
+    b       .L_ea_ret
+.L_ea_yes:
+    movs    r0, #1
+.L_ea_ret:
+    add     sp, sp, #8
+    pop     {r4, r5, r7, pc}
+
+
 /* refresh_hud(r0 = &g_state): immediately repaint ACT_IconShutterSpeed if valid */
     .thumb_func
 refresh_hud:
@@ -798,9 +897,10 @@ refresh_hud:
 
 /* Native Sony style_cmn.uxc / lang_cmn.uxc resource IDs & child label geometry */
 .L_c_font_id:       .word 0x02066005          /* FONT_UNIVERS (lang_cmn.uxc, matches PAS_LabelFixedFont) */
-.L_c_font_size:     .word 0x0207a00e          /* 28px x 21px (next native Sony HUD size up from 24x18) */
-.L_c_style_white:   .word 0x0207a000          /* White #DDDDDD + Black outline */
+.L_c_font_size:     .word 0x0207a01a          /* 24px x 18px native Sony HUD size */
+.L_c_style_normal:  .word 0x0207a01f          /* Green #118800 + Black outline (style_cmn.uxc entry 0x1f) */
 .L_c_style_yellow:  .word 0x0207a003          /* Yellow #DDDD00 + Black outline */
+.L_c_style_red:     .word 0x0207a004          /* Red #DD0000 + Black outline (style_cmn.uxc entry 4) */
 .L_c_halign_left:   .word 0x02066025          /* HorizontalAlign::Left (lang_cmn.uxc) */
 .L_c_dir_ltr:       .word 0x02066029          /* Direction::LTR (lang_cmn.uxc, matches PAS_LabelFixedFont) */
 .L_f_260:           .word 0x43820000          /* 260.0f width */
@@ -811,7 +911,7 @@ refresh_hud:
     .align  2
 str_preview_lbl:
     .byte   0xef, 0xbb, 0xbf                  /* UTF-8 BOM required by GEN_Label::setTextDirect */
-    .asciz  "Min.SS 1/400"
+    .asciz  "1/400"
     .align  2
 str_empty:          .asciz ""
     .align  2

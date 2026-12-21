@@ -17,7 +17,7 @@ camera behavior.*
 </p>
 
 # Installation (2 ways)
-**TLDR;** Install "A6000-MinSS.apk", open the app, toggle on the feature.
+**TLDR;** Install "A6000-MinSS.apk", open the app, press "Apply Min.SS mod".
 
 You can get the file from the releases tab here on Github, from the `/patch` dir inside the repo, or you can try building it yourself.
 
@@ -42,13 +42,13 @@ You can get the file from the releases tab here on Github, from the `/patch` dir
 
 ## After app installation
 - Open the "A6000 Min.SS" app and turn on:
-    - "Apply Min.SS mod" - *loads the logic and GUI modules*
+    - "Apply Min.SS mod" - *loads the logic and GUI modules and turns Min.SS on*
     - "AutoStart: ON" - *so that the mod and your last Min.SS setting persist across battery pulls and power off/on*
 
 ## Updating
-- Install the new `A6000-MinSS.apk` directly over the old one (via PMCA-RE or `adb install -r patch/A6000-MinSS.apk`), then either:
-  - open the app → **Turn off Min.SS mod** → **Apply Min.SS mod** (toggle it off/on so it loads the new module).
-  - or set `AutoStart: OFF` and pull the battery out.
+- Before installing, open the old app and press **Turn off Min.SS mod**. The new version can't unload the old version's GUI hook, so it has to be removed first.
+- Install the new `A6000-MinSS.apk` directly over the old one (via PMCA-RE or `adb install -r patch/A6000-MinSS.apk`), then open the app and press **Apply Min.SS mod**.
+- If you installed without turning it off first, pull the battery once. The camera comes back with nothing loaded, and AutoStart (if ON) loads the new version.
 
 ## Uninstalling
 - On camera (no PC needed):
@@ -62,11 +62,15 @@ You can get the file from the releases tab here on Github, from the `/patch` dir
 
 # Usage
 Feature only works in Aperture (`A`) mode and with `ISO AUTO` (with a manual range set, e.g. `100-6400`).
-- Hold the **ISO** key (right D-pad) for `>= 0.4s` to toggle Min.SS on/off (a short press still opens the normal ISO menu).
-- Turn the secondary dial/wheel to adjust Min.SS across focal-length-relative presets (`SLW-`, `SLOW`, `STD`, `FAST`, `FST+`) and fixed speeds (`30"` .. `1/4000`); the primary dial stays Aperture.
-    - *Follows your setting in `MENU` > gear icon (tab 2) > page 6 > `Dial/Wheel Setup`.*
-- **`Min.SS <speed>`** appears above the shutter speed on the HUD. If live shutter speed drops slower than your target (e.g. ISO hits your max ISO limit), the label turns **yellow and blinks** (staying steady yellow while actively scrolling so you can read the values cleanly).
-- Your active Min.SS setting is saved automatically ~1 s after you stop dialing and restored across battery pulls when AutoStart is ON.
+- Turn Min.SS on and off from the app: **Apply Min.SS mod** turns it on, **Turn off Min.SS mod** restores stock behavior.
+- While it's on, your Min.SS value (e.g. `1/400`, or a preset name such as `FAST`) shows in small text above the shutter speed on the HUD:
+    - green normally
+    - red while you're setting it
+    - yellow and blinking when the live shutter speed is slower than your target (e.g. ISO hit your max ISO limit)
+- Hold the **ISO** key (right D-pad) for `>= 0.4s` to start setting Min.SS. The label turns red, and the secondary dial/wheel now steps through focal-length-relative presets (`SLW-`, `SLOW`, `STD`, `FAST`, `FST+`) and fixed speeds (`30"` .. `1/4000`). Hold ISO again to finish, or just leave it: setting mode ends on its own 5 seconds after you enter it or last turn the wheel. A short press still opens the normal ISO menu.
+    - *The dial used is the one `MENU` > gear icon (tab 2) > page 6 > `Dial/Wheel Setup` assigns to shutter speed.*
+    - *When you're not setting Min.SS, that dial keeps whatever the camera assigns to it, such as exposure compensation.*
+- Your Min.SS setting is saved automatically ~1 s after you stop changing it and restored across battery pulls when AutoStart is ON.
 
 # Implementation details
 Nothing in the camera's read-only firmware partitions is ever modified or reflashed, all camera behavior changes are applied dynamically in RAM at runtime across the A6000's three cooperating environments:
@@ -77,7 +81,8 @@ Nothing in the camera's read-only firmware partitions is ever modified or reflas
    - In Still `A` mode + `ISO AUTO`, it enforces either your chosen fixed shutter speed or focal-length-relative preset (`SLW-`..`FST+`, reading the lens's live 35mm-equivalent focal length). Unloading atomically restores the exact stock bytes.
 2. **Native HUD & controls (`gui_patch` — `ptrace` RAM injector):**
    - Attaches to Sony's live native UI process (`im.elf`), verifies stock `/usr/lib/viewUnified2.so` signatures, and writes a small Thumb-2 payload into an unused code cave in process memory (copy-on-write, zero disk writes).
-   - Hooks the shutter-speed widget to render the native `Min.SS <speed>` label (turning yellow and blinking if live shutter speed drops below the Min.SS target) and hooks camera key/dial input for the `>= 0.4s` ISO long-press toggle and secondary dial/wheel adjustment, communicating with `iso_min_ss.ko` through `/sys/module/iso_min_ss/parameters/ui`.
+   - Hooks the shutter-speed widget to draw the Min.SS value in a native Sony label above it: green normally, red while you're setting it, yellow and blinking if the live shutter speed is slower than the target.
+   - Hooks camera key and dial input for the `>= 0.4s` ISO long-press that starts and stops setting Min.SS, and for the secondary dial/wheel while setting it. It talks to `iso_min_ss.ko` through `/sys/module/iso_min_ss/parameters/ui`.
 3. **Persistence & AutoStart (`A6000-MinSS.apk` — Android 2.3.7 companion app):**
    - Bundles the kernel module, GUI patcher, and shell scripts inside a standard PlayMemories Camera App and invokes them as native Linux `root` via Sony's `bootin.elf` UIPC interface (`libosal_uipc.so`).
    - Normal power switch OFF/ON uses Suspend-to-RAM, so the RAM patches stay loaded automatically. After a battery pull (hibernation/WBI resume) or cold boot, `BootReceiver` triggers on Sony's boot/package-sync broadcast to re-apply both RAM patches and restore your last saved Min.SS setting (with a 3-second boot-loop guard).
